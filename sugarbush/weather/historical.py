@@ -74,12 +74,8 @@ class HistoricalWeatherClient:
                 "timezone": "auto",
             }
 
-            @retry_request
-            def fetch_data() -> requests.Response:
-                return requests.get(f"{self.base_url}", params=params, timeout=30)
-
-            response = fetch_data()
-            response.raise_for_status()
+            # Make request with retry logic
+            response = retry_request("GET", f"{self.base_url}", params=params, timeout=30)
             data = response.json()
 
             # Parse Open-Meteo response
