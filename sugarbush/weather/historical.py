@@ -193,8 +193,9 @@ class HistoricalWeatherClient:
                     }
                     for dw in result
                 ]
+                # Historical data never expires - set TTL to 0 (permanent)
                 self.cache.set_weather(
-                    cache_key, start_str, end_str, cache_data, "historical", ttl_hours=24 * 7
+                    cache_key, start_str, end_str, cache_data, "historical", ttl_hours=0
                 )
             return result
 
