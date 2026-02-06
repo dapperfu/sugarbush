@@ -45,7 +45,7 @@ class HistoricalWeatherClient:
         self.cache = cache
 
     def _get_observations_from_noaa(
-        self, point: WeatherPoint, start_date: date, end_date: date
+        self, point: WeatherPoint, start_date: date, end_date: date, zip_code: Optional[str] = None
     ) -> Optional[list[DailyWeather]]:
         """
         Fetch historical observations using noaa-sdk.
@@ -58,6 +58,8 @@ class HistoricalWeatherClient:
             Start date for historical data.
         end_date : date
             End date for historical data.
+        zip_code : str, optional
+            ZIP code for the location (preferred for noaa-sdk).
 
         Returns
         -------
@@ -74,15 +76,11 @@ class HistoricalWeatherClient:
                 f"from {start_date} to {end_date}"
             )
 
-            # Get observations using coordinates
-            # Note: noaa-sdk get_observations may need postal code, but we can try coordinates
-            # If that doesn't work, we'll need to find nearest station or use ZIP code
-            observations = self.noaa.get_observations(
-                f"{point.latitude},{point.longitude}",
-                "US",
-                start_datetime,
-                end_datetime,
-            )
+            # Get observations - noaa-sdk get_observations typically uses postal code
+            # Try with ZIP code if available, otherwise use coordinates as string
+            location_input = zip_code if zip_code else f"{point.latitude},{point.longitude}"
+
+            observations = self.noaa.get_observations(location_input, "US")
 
             if not observations:
                 logger.warning(f"No observations returned from NOAA for {point}")
@@ -141,7 +139,7 @@ class HistoricalWeatherClient:
             return None
 
     def get_historical_weather(
-        self, point: WeatherPoint, start_date: date, end_date: date
+        self, point: WeatherPoint, start_date: date, end_date: date, zip_code: Optional[str] = None
     ) -> Optional[list[DailyWeather]]:
         """
         Get historical weather data for a location and date range.
@@ -154,6 +152,8 @@ class HistoricalWeatherClient:
             Start date for historical data.
         end_date : date
             End date for historical data.
+        zip_code : str, optional
+            ZIP code for the location (helps with noaa-sdk lookup).
 
         Returns
         -------
@@ -180,7 +180,7 @@ class HistoricalWeatherClient:
                 ]
 
         # Fetch observations using noaa-sdk
-        result = self._get_observations_from_noaa(point, start_date, end_date)
+        result = self._get_observations_from_noaa(point, start_date, end_date, zip_code)
         if result:
             # Cache the result
             if self.cache:
@@ -205,7 +205,11 @@ class HistoricalWeatherClient:
         return []
 
     def get_seasonal_weather(
-        self, point: WeatherPoint, year: int, season_months: tuple[int, ...] = (2, 3, 4)
+        self,
+        point: WeatherPoint,
+        year: int,
+        season_months: tuple[int, ...] = (2, 3, 4),
+        zip_code: Optional[str] = None,
     ) -> Optional[list[DailyWeather]]:
         """
         Get historical weather data for sugaring season (Feb-Apr).
@@ -218,6 +222,8 @@ class HistoricalWeatherClient:
             Year to fetch data for.
         season_months : tuple
             Months to include (default: February, March, April).
+        zip_code : str, optional
+            ZIP code for the location (helps with noaa-sdk lookup).
 
         Returns
         -------
@@ -234,4 +240,4 @@ class HistoricalWeatherClient:
             end_date = date(year, last_month + 1, 1) - timedelta(days=1)
 
         logger.verbose(f"Fetching seasonal weather for {year}: {start_date} to {end_date}")
-        return self.get_historical_weather(point, start_date, end_date)
+        return self.get_historical_weather(point, start_date, end_date, zip_code)
