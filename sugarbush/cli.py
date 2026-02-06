@@ -218,9 +218,14 @@ def analyze(ctx: click.Context, location: Optional[str], years: int, units: str)
         cache=cache,
     )
 
+    # Extract ZIP code from location input if it was a ZIP code
+    zip_code = None
+    if location and location.strip().isdigit() and len(location.strip()) == 5:
+        zip_code = location.strip()
+
     for year in range(current_year - years, current_year):
         click.echo(f"Fetching data for {year}...")
-        seasonal_data = historical_client.get_seasonal_weather(point, year)
+        seasonal_data = historical_client.get_seasonal_weather(point, year, zip_code=zip_code)
         if seasonal_data:
             yearly_data[year] = seasonal_data
 
