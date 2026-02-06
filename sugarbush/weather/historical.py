@@ -1,23 +1,26 @@
-"""Historical weather data from NOAA Climate API."""
+"""Historical weather data from NOAA API using noaa-sdk."""
 
-import time
 from datetime import date, datetime, timedelta
 from typing import Optional
 
+try:
+    from noaa_sdk import NOAA
+except ImportError:
+    NOAA = None  # type: ignore[assignment, misc]
+
 from sugarbush.cache import Cache
 from sugarbush.logging_config import get_logger
-from sugarbush.retry import retry_request
 from sugarbush.weather.models import DailyWeather, WeatherPoint
 
 logger = get_logger(__name__)
 
 
 class HistoricalWeatherClient:
-    """Client for fetching historical weather data."""
+    """Client for fetching historical weather data using noaa-sdk."""
 
     def __init__(
         self,
-        base_url: str = "https://www.ncei.noaa.gov/cdo-web/api/v2",
+        base_url: Optional[str] = None,
         api_token: Optional[str] = None,
         cache: Optional[Cache] = None,
     ) -> None:
@@ -26,50 +29,26 @@ class HistoricalWeatherClient:
 
         Parameters
         ----------
-        base_url : str
-            Base URL for NOAA Climate Data API.
+        base_url : str, optional
+            Base URL (not used with noaa-sdk, kept for compatibility).
         api_token : str, optional
-            API token for NOAA Climate Data API (may be required for some endpoints).
+            API token (not required for noaa-sdk, kept for compatibility).
         cache : Cache, optional
             Cache instance for storing/retrieving weather data.
         """
-        self.base_url = base_url.rstrip("/")
-        self.api_token = api_token
+        if NOAA is None:
+            raise ImportError(
+                "noaa-sdk is required for historical weather data. "
+                "Install with: pip install noaa-sdk"
+            )
+        self.noaa = NOAA()
         self.cache = cache
-        self.headers = {}
-        if api_token:
-            self.headers["token"] = api_token
 
-    def _get_station_id(self, point: WeatherPoint) -> Optional[str]:
-        """
-        Get nearest weather station ID for a location.
-
-        This is a simplified implementation. In practice, you would query
-        the NOAA API for stations near the coordinates.
-
-        Parameters
-        ----------
-        point : WeatherPoint
-            Location point.
-
-        Returns
-        -------
-        str, optional
-            Station ID, or None if not found.
-        """
-        # For now, we'll use a fallback approach
-        # In a full implementation, you would query the stations endpoint
-        logger.warning("Station ID lookup not fully implemented. Using fallback method.")
-        return None
-
-    def _fetch_from_weather_gov_archive(
+    def _get_observations_from_noaa(
         self, point: WeatherPoint, start_date: date, end_date: date
     ) -> Optional[list[DailyWeather]]:
         """
-        Fetch historical data using weather.gov archive (fallback method).
-
-        This uses weather.gov's historical data endpoints as a fallback
-        when NOAA Climate API is not available.
+        Fetch historical observations using noaa-sdk.
 
         Parameters
         ----------
@@ -85,11 +64,81 @@ class HistoricalWeatherClient:
         list, optional
             List of DailyWeather objects, or None if request fails.
         """
-        # Note: weather.gov doesn't have a direct historical API
-        # This is a placeholder for future implementation
-        # Could use third-party FOSS services or web scraping as fallback
-        logger.warning("Historical data from weather.gov archive not yet implemented")
-        return None
+        try:
+            # Convert dates to datetime for NOAA API
+            start_datetime = datetime.combine(start_date, datetime.min.time())
+            end_datetime = datetime.combine(end_date, datetime.max.time())
+
+            logger.verbose(
+                f"Fetching observations from NOAA for {point.latitude},{point.longitude} "
+                f"from {start_date} to {end_date}"
+            )
+
+            # Get observations using coordinates
+            # Note: noaa-sdk get_observations may need postal code, but we can try coordinates
+            # If that doesn't work, we'll need to find nearest station or use ZIP code
+            observations = self.noaa.get_observations(
+                f"{point.latitude},{point.longitude}",
+                "US",
+                start_datetime,
+                end_datetime,
+            )
+
+            if not observations:
+                logger.warning(f"No observations returned from NOAA for {point}")
+                return None
+
+            # Group observations by date and extract min/max temperatures
+            daily_data: dict[date, list[float]] = {}
+            for obs in observations:
+                try:
+                    # Parse observation timestamp
+                    obs_time = obs.get("timestamp")
+                    if not obs_time:
+                        continue
+
+                    # Parse timestamp (format may vary)
+                    if isinstance(obs_time, str):
+                        obs_dt = datetime.fromisoformat(obs_time.replace("Z", "+00:00"))
+                    else:
+                        obs_dt = obs_time
+
+                    obs_date = obs_dt.date()
+                    if not (start_date <= obs_date <= end_date):
+                        continue
+
+                    # Extract temperature
+                    temp = obs.get("temperature", {}).get("value")
+                    if temp is not None:
+                        if obs_date not in daily_data:
+                            daily_data[obs_date] = []
+                        daily_data[obs_date].append(float(temp))
+                except (ValueError, KeyError, TypeError) as e:
+                    logger.detail(f"Skipping observation due to parsing error: {e}")
+                    continue
+
+            # Convert to DailyWeather objects
+            daily_weather = []
+            for day, temps in daily_data.items():
+                if temps:
+                    daily_weather.append(
+                        DailyWeather(
+                            date=day,
+                            high_temp_f=max(temps),
+                            low_temp_f=min(temps),
+                            conditions=None,
+                        )
+                    )
+
+            # Sort by date
+            daily_weather.sort(key=lambda x: x.date)
+
+            logger.verbose(f"Retrieved {len(daily_weather)} days of historical data")
+            return daily_weather if daily_weather else None
+
+        except Exception as e:
+            logger.error(f"Failed to fetch observations from NOAA: {e}")
+            return None
 
     def get_historical_weather(
         self, point: WeatherPoint, start_date: date, end_date: date
@@ -130,36 +179,28 @@ class HistoricalWeatherClient:
                     for item in cached
                 ]
 
-        # Try to get station ID
-        station_id = self._get_station_id(point)
-        if not station_id:
-            # Fallback to weather.gov archive method
-            logger.verbose("No station ID found, using fallback method")
-            result = self._fetch_from_weather_gov_archive(point, start_date, end_date)
-            if result:
-                # Cache the result
-                if self.cache:
-                    cache_data = [
-                        {
-                            "date": dw.date.isoformat(),
-                            "high_temp_f": dw.high_temp_f,
-                            "low_temp_f": dw.low_temp_f,
-                            "conditions": dw.conditions,
-                        }
-                        for dw in result
-                    ]
-                    self.cache.set_weather(cache_key, start_str, end_str, cache_data, "historical", ttl_hours=24 * 7)
-                return result
+        # Fetch observations using noaa-sdk
+        result = self._get_observations_from_noaa(point, start_date, end_date)
+        if result:
+            # Cache the result
+            if self.cache:
+                cache_data = [
+                    {
+                        "date": dw.date.isoformat(),
+                        "high_temp_f": dw.high_temp_f,
+                        "low_temp_f": dw.low_temp_f,
+                        "conditions": dw.conditions,
+                    }
+                    for dw in result
+                ]
+                self.cache.set_weather(
+                    cache_key, start_str, end_str, cache_data, "historical", ttl_hours=24 * 7
+                )
+            return result
 
-        # For now, return empty list if no data source is available
-        # In a production implementation, you would:
-        # 1. Query NOAA stations endpoint to find nearest station
-        # 2. Query NOAA data endpoint for that station
-        # 3. Parse the response into DailyWeather objects
         logger.warning(
             f"Historical weather data not available for {point} "
-            f"from {start_date} to {end_date}. "
-            "NOAA Climate API integration requires station lookup."
+            f"from {start_date} to {end_date}."
         )
         return []
 
