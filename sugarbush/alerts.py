@@ -4,6 +4,8 @@ from datetime import date, datetime
 from typing import Optional
 
 import click
+from rich.console import Console
+from rich.table import Table
 
 from sugarbush.weather.models import IdealConditions
 
@@ -219,3 +221,90 @@ def print_forecast(forecast: dict, use_celsius: bool = False) -> None:
     elif forecast.get("days_until_start") is not None:
         days = forecast["days_until_start"]
         click.echo(f"\n{days} days until estimated start of ideal period")
+
+
+def print_ideal_dates_table(analysis: dict, use_celsius: bool = False) -> None:
+    """
+    Print ideal sugarbushing dates for each year in a formatted table.
+
+    Parameters
+    ----------
+    analysis : dict
+        Analysis results from analyze_multiple_years().
+    use_celsius : bool
+        Whether to display temperatures in Celsius (not used in table, kept for consistency).
+    """
+    if "yearly_analyses" not in analysis:
+        # Single year analysis - use existing function
+        print_analysis_results(analysis, use_celsius)
+        return
+
+    console = Console()
+
+    # Display summary statistics
+    console.print("\n[bold]HISTORICAL ANALYSIS - MULTIPLE YEARS[/bold]")
+    console.print(f"Years Analyzed: {analysis['years_analyzed']}")
+    console.print(f"Years with Ideal Conditions: {analysis['years_with_ideal_conditions']}")
+    console.print(f"Frequency: {analysis['frequency']:.1%}")
+
+    if analysis.get("average_start_date"):
+        console.print(
+            f"Average Start Date: {analysis['average_start_date'].strftime('%B %d')}"
+        )
+    console.print(f"Average Duration: {analysis['average_duration_days']:.1f} days")
+
+    # Create table
+    table = Table(title="Ideal Sugarbushing Dates by Year", show_header=True, header_style="bold magenta")
+    table.add_column("Year", style="cyan", justify="right")
+    table.add_column("Start Date", style="green")
+    table.add_column("End Date", style="green")
+    table.add_column("Duration", style="yellow", justify="right")
+    table.add_column("Total Ideal Days", style="blue", justify="right")
+
+    # Sort years descending (most recent first)
+    sorted_years = sorted(analysis["yearly_analyses"].keys(), reverse=True)
+
+    for year in sorted_years:
+        year_analysis = analysis["yearly_analyses"][year]
+
+        if year_analysis["total_ideal_days"] > 0:
+            # Format dates
+            start_date_str = (
+                year_analysis["first_ideal_date"].strftime("%b %d")
+                if year_analysis.get("first_ideal_date")
+                else "N/A"
+            )
+            end_date_str = (
+                year_analysis["last_ideal_date"].strftime("%b %d")
+                if year_analysis.get("last_ideal_date")
+                else "N/A"
+            )
+
+            # Calculate duration (days between first and last ideal date)
+            if year_analysis.get("first_ideal_date") and year_analysis.get("last_ideal_date"):
+                duration_days = (
+                    year_analysis["last_ideal_date"] - year_analysis["first_ideal_date"]
+                ).days + 1
+                duration_str = f"{duration_days} days"
+            else:
+                duration_str = "N/A"
+
+            table.add_row(
+                str(year),
+                start_date_str,
+                end_date_str,
+                duration_str,
+                str(year_analysis["total_ideal_days"]),
+            )
+        else:
+            # Show "No ideal conditions" message
+            table.add_row(
+                str(year),
+                "[dim]No ideal conditions[/dim]",
+                "[dim]found[/dim]",
+                "0 days",
+                "0",
+            )
+
+    console.print("\n")
+    console.print(table)

@@ -1,22 +1,20 @@
-"""Historical weather data from NOAA API using noaa-sdk."""
+"""Historical weather data from Open-Meteo API with NOAA GHCN fallback."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Optional
 
-try:
-    from noaa_sdk import NOAA
-except ImportError:
-    NOAA = None  # type: ignore[assignment, misc]
+import requests
 
 from sugarbush.cache import Cache
 from sugarbush.logging_config import get_logger
+from sugarbush.retry import retry_request
 from sugarbush.weather.models import DailyWeather, WeatherPoint
 
 logger = get_logger(__name__)
 
 
 class HistoricalWeatherClient:
-    """Client for fetching historical weather data using noaa-sdk."""
+    """Client for fetching historical weather data using Open-Meteo API."""
 
     def __init__(
         self,
@@ -30,25 +28,20 @@ class HistoricalWeatherClient:
         Parameters
         ----------
         base_url : str, optional
-            Base URL (not used with noaa-sdk, kept for compatibility).
+            Base URL for Open-Meteo API (default: archive-api.open-meteo.com).
         api_token : str, optional
-            API token (not required for noaa-sdk, kept for compatibility).
+            API token (not required for Open-Meteo, kept for compatibility).
         cache : Cache, optional
             Cache instance for storing/retrieving weather data.
         """
-        if NOAA is None:
-            raise ImportError(
-                "noaa-sdk is required for historical weather data. "
-                "Install with: pip install noaa-sdk"
-            )
-        self.noaa = NOAA()
+        self.base_url = (base_url or "https://archive-api.open-meteo.com/v1/archive").rstrip("/")
         self.cache = cache
 
-    def _get_observations_from_noaa(
-        self, point: WeatherPoint, start_date: date, end_date: date, zip_code: Optional[str] = None
+    def _fetch_from_open_meteo(
+        self, point: WeatherPoint, start_date: date, end_date: date
     ) -> Optional[list[DailyWeather]]:
         """
-        Fetch historical observations using noaa-sdk.
+        Fetch historical weather data from Open-Meteo API.
 
         Parameters
         ----------
@@ -58,8 +51,6 @@ class HistoricalWeatherClient:
             Start date for historical data.
         end_date : date
             End date for historical data.
-        zip_code : str, optional
-            ZIP code for the location (preferred for noaa-sdk).
 
         Returns
         -------
@@ -68,82 +59,114 @@ class HistoricalWeatherClient:
         """
         try:
             logger.verbose(
-                f"Fetching observations from NOAA for {point.latitude},{point.longitude} "
+                f"Fetching historical data from Open-Meteo for {point.latitude},{point.longitude} "
                 f"from {start_date} to {end_date}"
             )
 
-            # Get observations - noaa-sdk get_observations typically uses postal code
-            # Try with ZIP code if available, otherwise use coordinates as string
-            location_input = zip_code if zip_code else f"{point.latitude},{point.longitude}"
+            # Open-Meteo API parameters
+            params = {
+                "latitude": point.latitude,
+                "longitude": point.longitude,
+                "start_date": start_date.isoformat(),
+                "end_date": end_date.isoformat(),
+                "daily": "temperature_2m_max,temperature_2m_min",
+                "temperature_unit": "fahrenheit",  # Request Fahrenheit directly
+                "timezone": "auto",
+            }
 
-            # Format dates as strings for noaa-sdk (format: '%Y-%m-%d')
-            start_str = start_date.strftime("%Y-%m-%d")
-            end_str = end_date.strftime("%Y-%m-%d")
+            @retry_request
+            def fetch_data() -> requests.Response:
+                return requests.get(f"{self.base_url}", params=params, timeout=30)
 
-            # get_observations returns a generator, convert to list
-            # Pass start and end as date strings for historical data
-            observations_gen = self.noaa.get_observations(
-                location_input, "US", start=start_str, end=end_str
-            )
-            observations = list(observations_gen) if observations_gen else []
+            response = fetch_data()
+            response.raise_for_status()
+            data = response.json()
 
-            if not observations:
-                logger.warning(f"No observations returned from NOAA for {point}")
+            # Parse Open-Meteo response
+            if "daily" not in data:
+                logger.warning("Open-Meteo response missing 'daily' key")
                 return None
 
-            # Group observations by date and extract min/max temperatures
-            daily_data: dict[date, list[float]] = {}
-            for obs in observations:
-                try:
-                    # Parse observation timestamp
-                    obs_time = obs.get("timestamp")
-                    if not obs_time:
-                        continue
+            daily_data = data["daily"]
+            dates = daily_data.get("time", [])
+            max_temps = daily_data.get("temperature_2m_max", [])
+            min_temps = daily_data.get("temperature_2m_min", [])
 
-                    # Parse timestamp (format may vary)
-                    if isinstance(obs_time, str):
-                        obs_dt = datetime.fromisoformat(obs_time.replace("Z", "+00:00"))
-                    else:
-                        obs_dt = obs_time
-
-                    obs_date = obs_dt.date()
-                    if not (start_date <= obs_date <= end_date):
-                        continue
-
-                    # Extract temperature (noaa-sdk returns Celsius, convert to Fahrenheit)
-                    temp_c = obs.get("temperature", {}).get("value")
-                    if temp_c is not None:
-                        # Convert Celsius to Fahrenheit
-                        temp_f = (float(temp_c) * 9 / 5) + 32
-                        if obs_date not in daily_data:
-                            daily_data[obs_date] = []
-                        daily_data[obs_date].append(temp_f)
-                except (ValueError, KeyError, TypeError) as e:
-                    logger.detail(f"Skipping observation due to parsing error: {e}")
-                    continue
+            if not dates or len(dates) != len(max_temps) or len(dates) != len(min_temps):
+                logger.warning("Open-Meteo response has mismatched data arrays")
+                return None
 
             # Convert to DailyWeather objects
             daily_weather = []
-            for day, temps in daily_data.items():
-                if temps:
-                    daily_weather.append(
-                        DailyWeather(
-                            date=day,
-                            high_temp_f=max(temps),
-                            low_temp_f=min(temps),
-                            conditions=None,
-                        )
-                    )
+            for i, date_str in enumerate(dates):
+                try:
+                    day = date.fromisoformat(date_str)
+                    if start_date <= day <= end_date:
+                        max_temp = max_temps[i] if max_temps[i] is not None else None
+                        min_temp = min_temps[i] if min_temps[i] is not None else None
+
+                        if max_temp is not None and min_temp is not None:
+                            daily_weather.append(
+                                DailyWeather(
+                                    date=day,
+                                    high_temp_f=float(max_temp),
+                                    low_temp_f=float(min_temp),
+                                    conditions=None,
+                                )
+                            )
+                except (ValueError, TypeError, IndexError) as e:
+                    logger.detail(f"Skipping date due to parsing error: {e}")
+                    continue
 
             # Sort by date
             daily_weather.sort(key=lambda x: x.date)
 
-            logger.verbose(f"Retrieved {len(daily_weather)} days of historical data")
+            logger.verbose(f"Retrieved {len(daily_weather)} days of historical data from Open-Meteo")
             return daily_weather if daily_weather else None
 
-        except Exception as e:
-            logger.error(f"Failed to fetch observations from NOAA: {e}")
+        except requests.RequestException as e:
+            logger.error(f"Failed to fetch data from Open-Meteo: {e}")
             return None
+        except Exception as e:
+            logger.error(f"Unexpected error fetching from Open-Meteo: {e}")
+            return None
+
+    def _fetch_from_noaa_ghcn(
+        self, point: WeatherPoint, start_date: date, end_date: date
+    ) -> Optional[list[DailyWeather]]:
+        """
+        Fetch historical weather data from NOAA GHCN Daily (fallback method).
+
+        Note: This is a placeholder implementation. Full GHCN integration would require:
+        - Finding nearest GHCN station to coordinates
+        - Downloading station inventory
+        - Downloading daily data CSV files
+        - Parsing CSV format
+
+        Parameters
+        ----------
+        point : WeatherPoint
+            Location point.
+        start_date : date
+            Start date for historical data.
+        end_date : date
+            End date for historical data.
+
+        Returns
+        -------
+        list, optional
+            List of DailyWeather objects, or None if request fails.
+        """
+        logger.warning(
+            "NOAA GHCN Daily fallback not yet fully implemented. "
+            "This would require station lookup and CSV parsing."
+        )
+        # TODO: Implement full GHCN integration:
+        # 1. Query GHCN station inventory to find nearest station
+        # 2. Download daily data CSV for the station and date range
+        # 3. Parse CSV to extract TMAX/TMIN values
+        # 4. Convert to DailyWeather objects
+        return None
 
     def get_historical_weather(
         self, point: WeatherPoint, start_date: date, end_date: date, zip_code: Optional[str] = None
@@ -186,8 +209,13 @@ class HistoricalWeatherClient:
                     for item in cached
                 ]
 
-        # Fetch observations using noaa-sdk
-        result = self._get_observations_from_noaa(point, start_date, end_date, zip_code)
+        # Fetch data from Open-Meteo (primary source)
+        result = self._fetch_from_open_meteo(point, start_date, end_date)
+        
+        # Fallback to NOAA GHCN if Open-Meteo fails
+        if not result:
+            logger.verbose("Open-Meteo failed, attempting NOAA GHCN fallback")
+            result = self._fetch_from_noaa_ghcn(point, start_date, end_date)
         if result:
             # Cache the result
             if self.cache:

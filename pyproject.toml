@@ -27,7 +27,7 @@ dependencies = [
     "click>=8.1.0",
     "requests>=2.31.0",
     "tomli>=2.0.0; python_version < '3.11'",
-    "noaa-sdk>=0.1.21",
+    "rich>=13.0.0",
 ]
 
 [project.optional-dependencies]

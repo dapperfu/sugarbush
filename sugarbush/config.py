@@ -190,18 +190,11 @@ user_agent = "SugarBushTool/0.1.0"
 # Description: Base URL for weather.gov API
 api_base_url = "https://api.weather.gov"
 
-# NOAA Climate API base URL
+# Open-Meteo Historical Weather API base URL
 # Required: No
-# Default: "https://www.ncei.noaa.gov/cdo-web/api/v2"
-# Description: Base URL for NOAA Climate Data API
-noaa_api_base_url = "https://www.ncei.noaa.gov/cdo-web/api/v2"
-
-# NOAA Climate API token (optional, may be required for some endpoints)
-# Required: No
-# Default: ""
-# Description: API token for NOAA Climate Data API (if needed)
-# Example: "<noaa_api_token>"
-noaa_api_token = ""
+# Default: "https://archive-api.open-meteo.com/v1/archive"
+# Description: Base URL for Open-Meteo Historical Weather API (free, no API key required)
+open_meteo_base_url = "https://archive-api.open-meteo.com/v1/archive"
 
 [cache]
 # Cache database path

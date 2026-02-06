@@ -11,6 +11,7 @@ from sugarbush.alerts import (
     print_alert,
     print_analysis_results,
     print_forecast,
+    print_ideal_dates_table,
     print_status_summary,
 )
 from sugarbush.analysis import AnalysisEngine
@@ -213,8 +214,8 @@ def analyze(ctx: click.Context, location: Optional[str], years: int, units: str)
     yearly_data: dict[int, list] = {}
 
     historical_client = HistoricalWeatherClient(
-        base_url=weather_config.get("noaa_api_base_url", "https://www.ncei.noaa.gov/cdo-web/api/v2"),
-        api_token=weather_config.get("noaa_api_token"),
+        base_url=weather_config.get("open_meteo_base_url", "https://archive-api.open-meteo.com/v1/archive"),
+        api_token=weather_config.get("api_token"),  # Not required for Open-Meteo, kept for compatibility
         cache=cache,
     )
 
@@ -238,8 +239,8 @@ def analyze(ctx: click.Context, location: Optional[str], years: int, units: str)
     analysis = analysis_engine.analyze_multiple_years(yearly_data)
     use_celsius = units.lower() in ("c", "both")
 
-    # Print results
-    print_analysis_results(analysis, use_celsius)
+    # Print results in table format
+    print_ideal_dates_table(analysis, use_celsius)
 
     # Generate and print forecast
     forecast = analysis_engine.forecast_current_year(analysis)
@@ -288,8 +289,8 @@ def download(ctx: click.Context, location: Optional[str], start_year: Optional[i
 
     weather_config = config.get("weather", {})
     historical_client = HistoricalWeatherClient(
-        base_url=weather_config.get("noaa_api_base_url", "https://www.ncei.noaa.gov/cdo-web/api/v2"),
-        api_token=weather_config.get("noaa_api_token"),
+        base_url=weather_config.get("open_meteo_base_url", "https://archive-api.open-meteo.com/v1/archive"),
+        api_token=weather_config.get("api_token"),  # Not required for Open-Meteo, kept for compatibility
         cache=cache,
     )
 
