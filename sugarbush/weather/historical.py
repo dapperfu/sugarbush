@@ -67,10 +67,6 @@ class HistoricalWeatherClient:
             List of DailyWeather objects, or None if request fails.
         """
         try:
-            # Convert dates to datetime for NOAA API
-            start_datetime = datetime.combine(start_date, datetime.min.time())
-            end_datetime = datetime.combine(end_date, datetime.max.time())
-
             logger.verbose(
                 f"Fetching observations from NOAA for {point.latitude},{point.longitude} "
                 f"from {start_date} to {end_date}"
@@ -80,7 +76,16 @@ class HistoricalWeatherClient:
             # Try with ZIP code if available, otherwise use coordinates as string
             location_input = zip_code if zip_code else f"{point.latitude},{point.longitude}"
 
-            observations = self.noaa.get_observations(location_input, "US")
+            # Format dates as strings for noaa-sdk (format: '%Y-%m-%d')
+            start_str = start_date.strftime("%Y-%m-%d")
+            end_str = end_date.strftime("%Y-%m-%d")
+
+            # get_observations returns a generator, convert to list
+            # Pass start and end as date strings for historical data
+            observations_gen = self.noaa.get_observations(
+                location_input, "US", start=start_str, end=end_str
+            )
+            observations = list(observations_gen) if observations_gen else []
 
             if not observations:
                 logger.warning(f"No observations returned from NOAA for {point}")
@@ -105,12 +110,14 @@ class HistoricalWeatherClient:
                     if not (start_date <= obs_date <= end_date):
                         continue
 
-                    # Extract temperature
-                    temp = obs.get("temperature", {}).get("value")
-                    if temp is not None:
+                    # Extract temperature (noaa-sdk returns Celsius, convert to Fahrenheit)
+                    temp_c = obs.get("temperature", {}).get("value")
+                    if temp_c is not None:
+                        # Convert Celsius to Fahrenheit
+                        temp_f = (float(temp_c) * 9 / 5) + 32
                         if obs_date not in daily_data:
                             daily_data[obs_date] = []
-                        daily_data[obs_date].append(float(temp))
+                        daily_data[obs_date].append(temp_f)
                 except (ValueError, KeyError, TypeError) as e:
                     logger.detail(f"Skipping observation due to parsing error: {e}")
                     continue

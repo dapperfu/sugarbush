@@ -286,6 +286,7 @@ def download(ctx: click.Context, location: Optional[str], start_year: Optional[i
     click.echo(f"Downloading historical weather data for {point}...")
     click.echo(f"Years: {start_year} to {end_year} (February-April for each year)")
 
+    weather_config = config.get("weather", {})
     historical_client = HistoricalWeatherClient(
         base_url=weather_config.get("noaa_api_base_url", "https://www.ncei.noaa.gov/cdo-web/api/v2"),
         api_token=weather_config.get("noaa_api_token"),
