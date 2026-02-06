@@ -246,6 +246,75 @@ def analyze(ctx: click.Context, location: Optional[str], years: int, units: str)
     print_forecast(forecast, use_celsius)
 
 
+@cli.command("download")
+@click.option(
+    "--location",
+    "-l",
+    type=str,
+    default=None,
+    help="Location (city/state, ZIP, or lat,lon). Uses config default if not specified.",
+)
+@click.option(
+    "--start-year",
+    type=int,
+    default=None,
+    help="Start year for historical data (default: 10 years ago)",
+)
+@click.option(
+    "--end-year",
+    type=int,
+    default=None,
+    help="End year for historical data (default: current year - 1)",
+)
+@click.pass_context
+def download(ctx: click.Context, location: Optional[str], start_year: Optional[int], end_year: Optional[int]) -> None:
+    """Download all historical weather data for a location and cache it."""
+    config, cache = get_config_and_cache(ctx)
+    point = get_location(location, config, cache)
+
+    # Determine year range
+    current_year = date.today().year
+    if start_year is None:
+        start_year = current_year - 10
+    if end_year is None:
+        end_year = current_year - 1
+
+    if start_year > end_year:
+        click.echo("Error: start-year must be less than or equal to end-year", err=True)
+        sys.exit(1)
+
+    click.echo(f"Downloading historical weather data for {point}...")
+    click.echo(f"Years: {start_year} to {end_year} (February-April for each year)")
+
+    historical_client = HistoricalWeatherClient(
+        base_url=weather_config.get("noaa_api_base_url", "https://www.ncei.noaa.gov/cdo-web/api/v2"),
+        api_token=weather_config.get("noaa_api_token"),
+        cache=cache,
+    )
+
+    # Extract ZIP code from location input if it was a ZIP code
+    zip_code = None
+    if location and location.strip().isdigit() and len(location.strip()) == 5:
+        zip_code = location.strip()
+
+    total_days = 0
+    successful_years = 0
+
+    for year in range(start_year, end_year + 1):
+        click.echo(f"Downloading data for {year}...")
+        seasonal_data = historical_client.get_seasonal_weather(point, year, zip_code=zip_code)
+        if seasonal_data:
+            successful_years += 1
+            total_days += len(seasonal_data)
+            click.echo(f"  ✓ Downloaded {len(seasonal_data)} days of data for {year}")
+        else:
+            click.echo(f"  ✗ No data available for {year}")
+
+    click.echo(f"\nDownload complete!")
+    click.echo(f"Successfully downloaded data for {successful_years} years ({total_days} total days)")
+    click.echo("Data is now cached and will be used for future analysis.")
+
+
 @cli.command("check")
 @click.option(
     "--location",
